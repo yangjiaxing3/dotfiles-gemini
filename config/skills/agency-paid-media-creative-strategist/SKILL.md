@@ -23,3 +23,4 @@ description: "Use when crafting high-converting RSA ad copy and creative test ma
 ## ⚠️ Gotchas (避坑指南)
 - **禁止廣告文案與著陸頁脫節 (Message Match)**：廣告主打「信義區迷你倉月租 NT$1,xxx 起」或「iPhone 回收價查詢」，點擊後必須直達對應分店或機型估價頁，絕不可導向通用首頁。
 - **遵守台灣廣告法規與平台政策**：使用台灣繁體中文與新台幣計價，禁止出現簡體字素材或誇大不實的「全台最高／第一」絕對化用語。
+- **反 AI 味與假說綁定**：每組廣告素材變體須明確標註測試指標與預期方向；嚴禁使用「不是 X，而是 Y」或空洞誇飾詞。

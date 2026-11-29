@@ -24,3 +24,4 @@ description: "''Use when optimizing content for AI search engines (ChatGPT/Perpl
 ## ⚠️ Gotchas (避坑指南)
 - **禁止捏造數據或假權威引用**：AI 回答引擎會交叉比對多方來源，誇大不實的宣稱會導致品牌被排除於推薦名單之外。
 - **區分提及與引用**：有出現在 AI 回答文字中是 Mention，附上可點擊連結才是 Citation，帶進 GA4 流量才是 Referral，報告時必須分開統計。
+- **AEO 引用護欄**：摘要與結論句採直接陳述（避免鋪陳廢話），並確保品牌實體、門市地標與受保護聲明在頁面與 Schema 同步出現。

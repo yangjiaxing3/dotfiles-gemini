@@ -158,3 +158,4 @@ description: "Use when editing Traditional Chinese text to remove AI writing sig
 ## ⚠️ Gotchas (避坑指南)
 - **終端機輸出保護 (Context Overflow Prevention)**：執行腳本或查詢時，禁止直接將上百筆 JSON/日誌印到 stdout；請導向暫存檔或加上筆數限制。
 - **優先使用確定性腳本**：遇到格式轉換、字數統計或合規檢查，優先調用 `scripts/` 下的 Python 工具，不要依賴純語意猜測。
+- **台灣語感終檢**：同步清除「不只是…更是…」、「不僅僅是」、「賦能」、「全方位」及破折號 `——`，維持自然口語節奏。

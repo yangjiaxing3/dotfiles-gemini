@@ -141,3 +141,4 @@ Content with multi-modal elements sees **156% higher selection rates**.
 ## ⚠️ Gotchas (避坑指南)
 - **避免關鍵字堆砌與門頁懲罰 (Doorway Pages)**：多據點或多機型頁面必須結合在地真實數據（如實收租金、分店地標、真實檢測數據），禁止僅替換地名或機型名稱。
 - **Schema 與畫面一致性**：產出的 JSON-LD (`FAQPage`, `LocalBusiness`, `Product`) 內容必須與頁面可見文字 100% 一致，否則會觸發 Google 結構化資料人工處罰。
+- **AI 搜尋實務補充**：`FAQPage` Schema 雖不再觸發 Google 傳統 Rich Result，仍是 ChatGPT／Perplexity／AI Overviews 擷取問答的關鍵結構化訊號；請持續維護頁面可見文字與 JSON-LD 100% 一致。

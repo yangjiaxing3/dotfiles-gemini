@@ -20,3 +20,4 @@ description: "Use when implementing GTM, GA4, Google Ads, or Meta CAPI conversio
 ## ⚠️ Gotchas (避坑指南)
 - **嚴禁把「點擊按鈕」直接當成「表單送出成功」**：必須監聽表單實際驗證通過並收到後端 `200 OK` 或感謝頁事件才觸發轉換，否則驗證失敗的無效連點會灌爆轉換數據。
 - **效能與隱私保護**：GTM 嚴禁塞入未使用的歷史廢棄容器與同步阻塞腳本；雜湊處理使用者電話（台灣手機正規化為 `+8869xxxxxxxx`）與 Email 後再傳送強化轉換 (Enhanced Conversions)。
+- **轉換觸發鐵律**：轉換事件（Pixel / CAPI / Enhanced Conversions）一律於「後端確認送出成功」後才觸發，禁止綁定在按鈕點擊瞬間，並須驗證無重複計算。

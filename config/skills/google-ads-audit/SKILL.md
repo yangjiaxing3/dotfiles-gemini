@@ -128,3 +128,4 @@ End with a single closing line after the handoff to `/google-ads`:
 ## ⚠️ Gotchas (避坑指南)
 - **終端機輸出保護 (Context Overflow Prevention)**：執行腳本或查詢時，禁止直接將上百筆 JSON/日誌印到 stdout；請導向暫存檔或加上筆數限制。
 - **優先使用確定性腳本**：遇到格式轉換、字數統計或合規檢查，優先調用 `scripts/` 下的 Python 工具，不要依賴純語意猜測。
+- **數據誠實原則**：帳戶健檢若缺少轉換價值或線下回傳數據，一律標註 `MISSING` 並列出待補項目，禁止自行推估填補。

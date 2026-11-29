@@ -212,3 +212,4 @@ competitive intent keywords with accurate, structured content.
 ## ⚠️ Gotchas (避坑指南)
 - **避免關鍵字堆砌與門頁懲罰 (Doorway Pages)**：多據點或多機型頁面必須結合在地真實數據（如實收租金、分店地標、真實檢測數據），禁止僅替換地名或機型名稱。
 - **Schema 與畫面一致性**：產出的 JSON-LD (`FAQPage`, `LocalBusiness`, `Product`) 內容必須與頁面可見文字 100% 一致，否則會觸發 Google 結構化資料人工處罰。
+- **合法比較頁原則**：比較頁（X vs Y）僅可陳述公開可驗證之規格與流程差異，標明資料時間點，嚴禁無實據攻擊或捏造對手缺點。

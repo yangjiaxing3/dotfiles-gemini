@@ -167,3 +167,4 @@ When generating schema for a page:
 ## ⚠️ Gotchas (避坑指南)
 - **避免關鍵字堆砌與門頁懲罰 (Doorway Pages)**：多據點或多機型頁面必須結合在地真實數據（如實收租金、分店地標、真實檢測數據），禁止僅替換地名或機型名稱。
 - **Schema 與畫面一致性**：產出的 JSON-LD (`FAQPage`, `LocalBusiness`, `Product`) 內容必須與頁面可見文字 100% 一致，否則會觸發 Google 結構化資料人工處罰。
+- **Schema 驗證紅線**：僅輸出 Google 支援且與頁面可見內容完全一致之結構化資料；缺 `uploadDate` 省略 `VideoObject`，無真實 API 授權禁輸出合成 `aggregateRating`。

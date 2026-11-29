@@ -231,9 +231,9 @@ def _call_agy_cli(
         cmd.extend(["--json-schema", json.dumps(json_schema, ensure_ascii=False)])
     effective_cap = AGY_CLI_PROMPT_CAP
     if os.name == "nt":
-        # Windows CreateProcessW 命令列總長上限為 32,767 字元，扣除前置參數與 sys_block 防 WinError 206
-        overhead = sum(len(a) + 3 for a in cmd) + len(sys_block) + 32
-        effective_cap = min(AGY_CLI_PROMPT_CAP, max(20000, 32400 - overhead))
+        # Windows CreateProcessW 命令列總長上限為 32,767 字元，計入全部參數、-p 與 sys_block 防 WinError 206
+        overhead = sum(len(a) + 3 for a in cmd) + len('"-p" "" ') + len(sys_block) + len("\n\n---\n\n") + 80
+        effective_cap = min(AGY_CLI_PROMPT_CAP, max(4000, 32000 - overhead))
     safe_prompt = _cap_prompt_for_model(prompt, effective_cap)
     full_prompt = f"{sys_block}\n\n---\n\n{safe_prompt}"
     # 嚴禁傳入 --disable-slash-commands，否則 agy.exe 的 --mode plan 會失效
@@ -283,40 +283,84 @@ def _call_grok_cli(
     timeout: int = 200,
     json_schema: dict[str, Any] | None = None,
     cwd: str | None = None,
+    reasoning_effort: str = "low",
+    prompt_cap: int = 25000,
+    allow_web_search: bool = False,
+    max_turns: int = 1,
+    guard_mode: str = "review",
 ) -> str:
-    """呼叫本機 grok.exe，強制移除子程序 XAI_API_KEY 以使用 ~/.grok/auth.json 訂閱額度，並鎖定暫存 cwd 隔離專案。"""
+    """呼叫本機 grok.exe，於暫存隔離家目錄僅複製認證與模型快取以剝離全域設定，並強制鎖死空工作目錄與依 guard_mode 隔離工具。"""
     if not is_grok_cli_logged_in():
         raise RuntimeError("Grok CLI OAuth (~/.grok/auth.json) not logged in")
 
-    child_env = os.environ.copy()
-    child_env.pop("XAI_API_KEY", None)
-    child_env.pop("GROK_API_KEY", None)
-
-    effective_cwd = str(cwd) if cwd else tempfile.gettempdir()
-    grok_guard = (
-        "【唯讀紅隊限制】禁止呼叫任何 shell/讀檔/改檔工具，"
-        "請僅針對下方提供的 --stat 與精簡 Diff 內容直接輸出紅隊審查結論。"
-    )
-    sys_block = f"{grok_guard}\n\n{system_prompt}".strip() if system_prompt.strip() else grok_guard
-    safe_prompt = _cap_prompt_for_model(prompt, 25000)
-    full_prompt = f"{sys_block}\n\n---\n\n{safe_prompt}"
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", encoding="utf-8", delete=False) as tf:
-        tf.write(full_prompt)
-        prompt_file_path = tf.name
-
+    isolated_home = tempfile.mkdtemp(prefix="grok_gate_home_")
+    isolated_grok_dir = Path(isolated_home) / ".grok"
+    isolated_auth = isolated_grok_dir / "auth.json"
+    prompt_file_path: str | None = None
     try:
+        isolated_grok_dir.mkdir(parents=True, exist_ok=True)
+        empty_cwd = Path(isolated_home) / "cwd"
+        empty_cwd.mkdir(parents=True, exist_ok=True)
+        if isolated_auth.resolve() == GROK_AUTH_PATH.resolve():
+            raise RuntimeError("isolated grok auth path collides with source auth")
+        shutil.copy2(GROK_AUTH_PATH, isolated_auth)
+        src_models_cache = GROK_AUTH_PATH.parent / "models_cache.json"
+        if src_models_cache.is_file():
+            shutil.copy2(src_models_cache, isolated_grok_dir / "models_cache.json")
+
+        child_env = os.environ.copy()
+        child_env.pop("XAI_API_KEY", None)
+        child_env.pop("GROK_API_KEY", None)
+        child_env["USERPROFILE"] = isolated_home
+        child_env["HOME"] = isolated_home
+        child_env["GROK_HOME"] = str(isolated_grok_dir)
+        child_env["GROK_AGENT_DASHBOARD"] = "0"
+        if os.name == "nt":
+            drive, tail = os.path.splitdrive(isolated_home)
+            if drive:
+                child_env["HOMEDRIVE"] = drive
+                child_env["HOMEPATH"] = tail or "\\"
+
+        # 無論 review 或 search 模式皆強制鎖死空工作目錄，徹底阻斷讀取 repo 內 .env.local 等敏感檔案
+        effective_cwd = str(empty_cwd)
+        is_search_mode = guard_mode == "search"
+        if is_search_mode:
+            sys_block = system_prompt.strip()
+            effective_max_turns = max(1, int(max_turns))
+        else:
+            grok_guard = (
+                "【唯讀紅隊限制】禁止呼叫任何 shell/讀檔/改檔工具，"
+                "請僅針對下方提供的 --stat 與精簡 Diff 內容直接輸出紅隊審查結論。"
+            )
+            sys_block = f"{grok_guard}\n\n{system_prompt}".strip() if system_prompt.strip() else grok_guard
+            effective_max_turns = 1
+
+        safe_prompt = _cap_prompt_for_model(prompt, prompt_cap)
+        full_prompt = f"{sys_block}\n\n---\n\n{safe_prompt}" if sys_block else safe_prompt
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".txt", encoding="utf-8", delete=False) as tf:
+            tf.write(full_prompt)
+            prompt_file_path = tf.name
+
         cmd = [
             str(GROK_CLI_PATH),
             "--permission-mode",
             "plan",
             "--no-subagents",
             "--max-turns",
-            "2",
+            str(effective_max_turns),
+            "--reasoning-effort",
+            reasoning_effort or "low",
+        ]
+        if not is_search_mode or not allow_web_search:
+            cmd.append("--disable-web-search")
+        if not is_search_mode:
+            cmd.extend(["--tools", ""])
+        cmd.extend([
             "-m",
-            model or "grok-4.7",
+            model or "grok-4.6",
             "--cwd",
             effective_cwd,
-        ]
+        ])
         if json_schema is not None:
             cmd.extend(["--json-schema", json.dumps(json_schema, ensure_ascii=False)])
         # 以暫存檔傳遞 prompt，繞過 Windows CreateProcessW 32,767 字元命令列上限
@@ -326,6 +370,7 @@ def _call_grok_cli(
             cmd,
             env=child_env,
             cwd=effective_cwd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -339,7 +384,15 @@ def _call_grok_cli(
             raise RuntimeError(f"Grok CLI failed (rc={res.returncode}): {err_detail}")
         return stdout
     finally:
-        Path(prompt_file_path).unlink(missing_ok=True)
+        if prompt_file_path:
+            Path(prompt_file_path).unlink(missing_ok=True)
+        try:
+            if isolated_auth.is_file() and isolated_auth.resolve() != GROK_AUTH_PATH.resolve():
+                isolated_auth.write_text("", encoding="utf-8")
+                isolated_auth.unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"[warn] failed to wipe isolated grok auth: {type(exc).__name__}", file=sys.stderr)
+        shutil.rmtree(isolated_home, ignore_errors=True)
 
 
 def _extract_responses_text(raw: dict[str, Any]) -> str:
@@ -376,6 +429,9 @@ def call_grok_x(
                 timeout=timeout,
                 json_schema=json_schema,
                 cwd=cwd,
+                allow_web_search=True,
+                max_turns=3,
+                guard_mode="search",
             )
             parsed: Any = None
             cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.S).strip()
@@ -393,7 +449,7 @@ def call_grok_x(
                 "parsed": parsed,
             }
         except Exception as exc:
-            errors.append(f"grok_cli_oauth: {exc}")
+            errors.append(f"grok_cli_oauth: {_redact_provider_detail(str(exc))}")
 
     xai_key = env.get("XAI_API_KEY", "")
     if not xai_key:
@@ -654,13 +710,41 @@ def build_endpoints(
         })
     elif is_grok_cli_logged_in() or env.get("XAI_API_KEY") or or_key:
         attempts = []
+        explicit_cli_model = (env.get("GROK_CLI_MODEL") or env.get("XAI_MODEL_ID") or "").strip()
         if is_grok_cli_logged_in():
-            attempts.append({
-                "url": "grok-cli://oauth/plan",
-                "key": "",
-                "model": env.get("XAI_MODEL_ID") or "grok-4.7",
-                "provider": "grok_cli_oauth",
-            })
+            default_cli_attempts = [
+                {
+                    "url": "grok-cli://oauth/plan",
+                    "key": "",
+                    "model": "grok-4.6",
+                    "provider": "grok_cli_oauth",
+                    "reasoning_effort": "low",
+                    "prompt_cap": 25000,
+                    "timeout": 90,
+                },
+                {
+                    "url": "grok-cli://oauth/plan",
+                    "key": "",
+                    "model": "grok-4.7-build-fast",
+                    "provider": "grok_cli_oauth",
+                    "reasoning_effort": "low",
+                    "prompt_cap": 12000,
+                    "timeout": 75,
+                },
+            ]
+            if explicit_cli_model:
+                attempts.append({
+                    "url": "grok-cli://oauth/plan",
+                    "key": "",
+                    "model": explicit_cli_model,
+                    "provider": "grok_cli_oauth",
+                    "reasoning_effort": "low",
+                    "prompt_cap": 25000,
+                    "timeout": 90,
+                })
+                attempts.extend(a for a in default_cli_attempts if a["model"] != explicit_cli_model)
+            else:
+                attempts.extend(default_cli_attempts)
         if env.get("XAI_API_KEY"):
             xai_base = (env.get("XAI_BASE_URL") or "https://api.x.ai/v1").rstrip("/") + "/chat/completions"
             for mdl in [env.get("XAI_MODEL_ID") or "grok-4.7", "grok-3-mini"]:
@@ -2193,7 +2277,10 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
     bound_skills = (plan or {}).get("roles", {}).get(role, {}).get("bound_skills", [])
     last_err = None
     last_code = None
+    last_provider: str | None = None
     timed_out = False
+    transient_seen = False
+    hard_error_seen = False
     attempt_results: list[dict[str, Any]] = []
 
     # 鐵律 #2：嚴格先跑所有直打官方模型 API (direct_attempts)；只要任一直連 API 回傳有效非空內容，立即返回，絕不走 OpenRouter！
@@ -2201,8 +2288,11 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
     openrouter_attempts = [a for a in ep["attempts"] if a["provider"] == "openrouter"]
     scoped_prompt = _cap_prompt_for_model(prompt)
 
-    def _trunc_meta(provider_name: str) -> dict[str, Any]:
-        provider_cap = AGY_CLI_PROMPT_CAP if provider_name == "agy_cli_oauth" else (25000 if provider_name == "grok_cli_oauth" else CHAT_PROMPT_CHAR_CAP)
+    def _trunc_meta(provider_name: str, cap_override: int | None = None) -> dict[str, Any]:
+        if cap_override is not None and cap_override > 0:
+            provider_cap = cap_override
+        else:
+            provider_cap = AGY_CLI_PROMPT_CAP if provider_name == "agy_cli_oauth" else (25000 if provider_name == "grok_cli_oauth" else CHAT_PROMPT_CHAR_CAP)
         effective_cap = min(CHAT_PROMPT_CHAR_CAP, provider_cap) if CHAT_PROMPT_CHAR_CAP > 0 else provider_cap
         is_truncated = effective_cap > 0 and len(prompt) > effective_cap
         return {
@@ -2214,13 +2304,19 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
         if not phase_attempts:
             continue
         for att in phase_attempts:
+            last_provider = str(att.get("provider") or last_provider or "") or None
             if att["provider"] == "grok_cli_oauth":
+                att_timeout = int(att.get("timeout") or timeout or 90)
+                att_effort = str(att.get("reasoning_effort") or "low")
+                att_cap = int(att.get("prompt_cap") or 25000)
                 try:
                     content = _call_grok_cli(
                         model=att["model"],
                         system_prompt=system_prompt,
                         prompt=scoped_prompt,
-                        timeout=200,
+                        timeout=att_timeout,
+                        reasoning_effort=att_effort,
+                        prompt_cap=att_cap,
                     )
                     result = {
                         "role": role,
@@ -2234,7 +2330,7 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
                         "latency_ms": round((time.time() - t0) * 1000),
                         "usage": {},
                         "review": content,
-                        **_trunc_meta("grok_cli_oauth"),
+                        **_trunc_meta("grok_cli_oauth", att_cap),
                     }
                     attempt_results.append({
                         "provider": "grok_cli_oauth",
@@ -2247,7 +2343,8 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
                     return result
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                    last_err = "Grok CLI exceeded 200s timeout (Option B triggered)"
+                    transient_seen = True
+                    last_err = f"Grok CLI ({att['model']}) exceeded {att_timeout}s timeout"
                     last_code = None
                     attempt_results.append({
                         "provider": "grok_cli_oauth",
@@ -2260,6 +2357,13 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
                 except Exception as exc:
                     last_err = str(exc)[:240]
                     last_code = None
+                    err_low = last_err.lower()
+                    if _HARD_ERR_RE.search(err_low):
+                        hard_error_seen = True
+                    elif _TRANSIENT_ERR_RE.search(err_low):
+                        transient_seen = True
+                    else:
+                        hard_error_seen = True
                     attempt_results.append({
                         "provider": "grok_cli_oauth",
                         "model": att["model"],
@@ -2362,6 +2466,10 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
                 return result
             except urllib.error.HTTPError as e:
                 last_code = e.code
+                if e.code in (402, 408, 429) or 500 <= e.code <= 599:
+                    transient_seen = True
+                else:
+                    hard_error_seen = True
                 detail = _redact_provider_detail(e.read().decode("utf-8", errors="ignore"))
                 last_err = detail[:200] or "Provider returned HTTP error"
                 attempt_results.append({"provider": att["provider"], "model": att["model"], "status": "http_error", "http_code": e.code, "detail": detail[:160]})
@@ -2369,17 +2477,23 @@ def call_model(ep: dict[str, Any], prompt: str, plan: dict[str, Any] | None = No
             except Exception as e:
                 last_err = type(e).__name__
                 last_code = None
+                if isinstance(e, (TimeoutError, urllib.error.URLError)) or _TRANSIENT_ERR_RE.search(str(e)):
+                    transient_seen = True
+                else:
+                    hard_error_seen = True
                 attempt_results.append({"provider": att["provider"], "model": att["model"], "status": "error", "error_type": type(e).__name__})
                 continue
 
     return {
         "role": role,
         "bound_skills": bound_skills,
+        "provider": last_provider,
         "requested_model": ep["requested_model"],
         "status": "timeout" if (timed_out and not last_code) else ("http_error" if last_code else "error"),
         "http_code": last_code,
         "latency_ms": round((time.time() - t0) * 1000),
         "error": last_err,
+        "transient_failure": transient_seen and not hard_error_seen,
         "attempt_results": attempt_results,
     }
 
@@ -2485,6 +2599,7 @@ def _run_deterministic_rule_lint(
             except Exception:
                 sys.modules.pop(mod_name, None)
                 raise
+        explicit_res: dict[str, Any] | None = None
         if explicit_files:
             lint_content_fn = getattr(module, "lint_file_content", None)
             if callable(lint_content_fn):
@@ -2499,20 +2614,33 @@ def _run_deterministic_rule_lint(
                     violations.extend(lint_content_fn(str(fp), content, added_lines=None))
                 err_cnt = sum(1 for v in violations if v.get("severity") == "error")
                 warn_cnt = sum(1 for v in violations if v.get("severity") == "warning")
-                return {
+                explicit_res = {
                     "passed": err_cnt == 0,
                     "files_checked": checked,
                     "error_count": err_cnt,
                     "warning_count": warn_cnt,
                     "violations": violations,
                 }
+                if not diff_out.strip():
+                    return explicit_res
         lint_fn = getattr(module, "lint_git_diff", None)
         if not callable(lint_fn):
-            return {"skipped": True, "reason": "lint_git_diff_missing"}
+            return explicit_res or {"skipped": True, "reason": "lint_git_diff_missing"}
         res = lint_fn(diff_out, repo_root=repo_root or Path.cwd())
         if isinstance(res, dict):
+            if explicit_res is not None:
+                merged_violations = list(explicit_res.get("violations") or []) + list(res.get("violations") or [])
+                merged_err = int(explicit_res.get("error_count") or 0) + int(res.get("error_count") or 0)
+                merged_warn = int(explicit_res.get("warning_count") or 0) + int(res.get("warning_count") or 0)
+                return {
+                    "passed": bool(explicit_res.get("passed")) and bool(res.get("passed")) and merged_err == 0,
+                    "files_checked": int(explicit_res.get("files_checked") or 0) + int(res.get("files_checked") or 0),
+                    "error_count": merged_err,
+                    "warning_count": merged_warn,
+                    "violations": merged_violations,
+                }
             return res
-        return {"passed": False, "error": "invalid_rule_lint_return_type", "violations": []}
+        return explicit_res or {"passed": False, "error": "invalid_rule_lint_return_type", "violations": []}
     except Exception as exc:
         return {
             "passed": False,
@@ -2592,22 +2720,61 @@ def _is_red_team_result(r: dict[str, Any]) -> bool:
     )
 
 
+_TRANSIENT_ERR_RE = re.compile(
+    r"\b(?:402|408|429|500|502|503|504)\b|timeout|timed out|rate limit|quota|overloaded|temporarily|unavailable|connection(?:reset|refused|aborted|error)|urlerror|ssl",
+    re.I,
+)
+_HARD_ERR_RE = re.compile(
+    r"\b(?:401|403)\b|unauthorized|forbidden|not logged in|invalid flag|unknown flag|unknown option|unsupported",
+    re.I,
+)
+
+
+def _provider_vendor_family(provider: str, model: str = "") -> str:
+    p = str(provider or "").strip().lower()
+    if p in ("agy_cli_oauth", "gemini_direct", "agy_decision_oauth", "gemini_decision_direct"):
+        return "google"
+    if p in ("grok_cli_oauth", "xai_direct", "xai_responses_api", "cursor_plan"):
+        return "xai"
+    if p == "qwen_direct":
+        return "alibaba"
+    if p == "deepseek_direct":
+        return "deepseek"
+    if p == "openrouter":
+        m = str(model or "").strip().lower()
+        if "gemini" in m or "google/" in m:
+            return "google"
+        if "grok" in m or "x-ai/" in m:
+            return "xai"
+        if "qwen" in m:
+            return "alibaba"
+        if "deepseek" in m:
+            return "deepseek"
+        if "claude" in m or "anthropic/" in m:
+            return "anthropic"
+        if "openai/" in m or "gpt-" in m:
+            return "openai"
+    return p or "unknown"
+
+
 def _is_transient_red_team_failure(r: dict[str, Any]) -> bool:
-    """判定紅隊失敗是否屬於外部服務瞬斷（402/429/5xx/timeout/OAuth 過期/網路錯誤）。"""
+    """判定紅隊失敗是否屬於外部服務瞬斷（402/408/429/5xx/timeout/網路錯誤；401/403 與 CLI 參數失效或跨 attempt 遇硬錯一律硬失敗）。"""
     status = str(r.get("status") or "").lower()
+    http_code = r.get("http_code")
+    err = str(r.get("error") or "")
+    if isinstance(http_code, int) and http_code in (401, 403):
+        return False
+    if _HARD_ERR_RE.search(err):
+        return False
+    if "transient_failure" in r and r.get("transient_failure") is False:
+        return False
     if status == "timeout":
         return True
-    http_code = r.get("http_code")
-    if isinstance(http_code, int) and (http_code in (401, 402, 403, 408, 429) or 500 <= http_code <= 599):
+    if r.get("transient_failure") and status in ("http_error", "error"):
         return True
-    err = str(r.get("error") or "").lower()
-    transient_hints = (
-        "timeout", "402", "429", "500", "502", "503", "504",
-        "oauth", "not logged in", "expired", "quota", "rate limit",
-        "connection", "urlerror", "ssl", "temporarily", "unavailable",
-        "grok cli failed", "overloaded",
-    )
-    return status in ("http_error", "error") and any(h in err for h in transient_hints)
+    if isinstance(http_code, int) and (http_code in (402, 408, 429) or 500 <= http_code <= 599):
+        return True
+    return status in ("http_error", "error") and bool(_TRANSIENT_ERR_RE.search(err))
 
 
 def compute_local_gate_score(
@@ -2685,12 +2852,15 @@ def compute_local_gate_score(
     vote_rank = {"": 0, "green": 1, "yellow": 2, "red": 3}
     dedup_votes: dict[str, str] = {}
     valid_providers_set: set[str] = set()
+    valid_vendors_set: set[str] = set()
     for r in prose_results:
         resp_model = str(r.get("responded_model") or "").strip().lower()
         model_key = resp_model if resp_model else f"{r.get('provider') or 'unknown'}:{r.get('role') or 'unknown'}".lower()
         v = _extract_prose_vote(str(r.get("review", "")), allow_tail_red=_is_red_team_result(r))
         if v:
-            valid_providers_set.add(str(r.get("provider") or "unknown").strip().lower())
+            prov_str = str(r.get("provider") or "unknown").strip().lower()
+            valid_providers_set.add(prov_str)
+            valid_vendors_set.add(_provider_vendor_family(prov_str, resp_model or str(r.get("requested_model") or "")))
         prev = dedup_votes.get(model_key, "")
         if model_key not in dedup_votes or vote_rank[v] > vote_rank[prev]:
             dedup_votes[model_key] = v
@@ -2702,6 +2872,7 @@ def compute_local_gate_score(
     green_flags = sum(1 for v in valid_votes if v == "green")
     unique_prose_models = sorted(dedup_votes.keys())
     unique_prose_providers = sorted(valid_providers_set)
+    unique_prose_vendors = sorted(valid_vendors_set)
     truncated_roles = [str(r.get("role")) for r in ok_executed if r.get("prompt_truncated")]
 
     red_team_present = any(_is_red_team_result(r) for r in results)
@@ -2715,7 +2886,7 @@ def compute_local_gate_score(
         for r in prose_results
     )
 
-    # 異質紅隊降級協議：若紅隊僅因外部服務瞬斷失敗，且零紅燈 + >=2 異質供應商 + 有異質模型接手，降級為 PASS_DEGRADED
+    # 異質紅隊降級協議：若紅隊僅因外部服務瞬斷失敗，且零紅燈 + >=2 異質 vendor family + 有非同族異質模型接手，降級為 PASS_DEGRADED
     red_team_transient_only = red_team_failed and all(
         _is_transient_red_team_failure(r) for r in failed_red_team_results
     )
@@ -2724,15 +2895,27 @@ def compute_local_gate_score(
         if not _is_red_team_result(r)
         and _extract_prose_vote(str(r.get("review", ""))) in ("green", "yellow")
     ]
-    hetero_sub = next(
-        (r for r in substitute_candidates if str(r.get("provider") or "").lower() not in ("agy_cli_oauth", "gemini_direct")),
-        substitute_candidates[0] if substitute_candidates else None,
+    non_google_subs = [
+        r for r in substitute_candidates
+        if _provider_vendor_family(str(r.get("provider") or ""), str(r.get("responded_model") or r.get("requested_model") or "")) not in ("google", "xai")
+    ]
+    hetero_sub = (
+        non_google_subs[0]
+        if non_google_subs
+        else (
+            next(
+                (r for r in substitute_candidates if _provider_vendor_family(str(r.get("provider") or ""), str(r.get("responded_model") or r.get("requested_model") or "")) != "xai"),
+                None,
+            )
+            if len(unique_prose_vendors) >= 2
+            else None
+        )
     )
     can_degrade_red_team = (
         red_team_transient_only
         and red_flags == 0
         and not red_team_vetoed
-        and len(unique_prose_providers) >= 2
+        and len(unique_prose_vendors) >= 2
         and hetero_sub is not None
     )
     degraded_reason: str | None = None
@@ -2758,6 +2941,8 @@ def compute_local_gate_score(
     if red_team_failed:
         if can_degrade_red_team:
             warn_statuses.append("WARN_DEGRADED_REDTEAM")
+        elif red_team_transient_only and red_flags > 0:
+            warn_statuses.append("WARN_REDTEAM_TRANSIENT_WITH_RED_FLAG")
         else:
             block_reasons.append("red_team_incomplete_or_timeout")
             warn_statuses.append("WARN_INCOMPLETE")
@@ -2773,10 +2958,10 @@ def compute_local_gate_score(
     elif len(valid_votes) < 2:
         block_reasons.append("insufficient_prose_votes")
         warn_statuses.append("WARN_INCOMPLETE")
-    if len(valid_votes) >= 2 and len(unique_prose_providers) < 2:
+    if len(valid_votes) >= 2 and len(unique_prose_vendors) < 2:
         block_reasons.append("insufficient_prose_diversity")
         warn_statuses.append("WARN_INCOMPLETE")
-    if ok_executed and (len(truncated_roles) * 2 > len(ok_executed)):
+    if ok_executed and (len(truncated_roles) * 2 >= len(ok_executed)):
         block_reasons.append("majority_diff_truncated")
         warn_statuses.append("WARN_TRUNCATED")
     elif truncated_roles:
@@ -2814,6 +2999,7 @@ def compute_local_gate_score(
         base["delegated_roles"] = delegated_roles
         base["unique_prose_models"] = unique_prose_models
         base["unique_prose_providers"] = unique_prose_providers
+        base["unique_prose_vendors"] = unique_prose_vendors
         base["red_team_present"] = red_team_present
         base["truncated_roles"] = truncated_roles
         base["protected_scope_family"] = industry_family or "all"
@@ -2863,7 +3049,7 @@ def compute_local_gate_score(
         if (
             (
                 (len(executed_results) >= 4 and ok_count == len(executed_results))
-                or (can_degrade_red_team and len(unique_prose_providers) >= 2)
+                or (can_degrade_red_team and len(unique_prose_vendors) >= 2)
             )
             and len(valid_votes) >= 2
             and red_flags == 0
@@ -3144,6 +3330,7 @@ def main():
                 print(json.dumps({"error": "無法讀取 Git 差異，未送出會審", "error_type": type(exc).__name__}, ensure_ascii=False))
                 raise SystemExit(1) from exc
 
+        git_diff_only = diff_out
         if explicit_files:
             vdiffs_files: list[str] = []
             for raw_f in explicit_files:
@@ -3175,7 +3362,7 @@ def main():
 
         skip_rule_lint = bool(getattr(args, "skip_rule_lint", False))
         deterministic_lint = _run_deterministic_rule_lint(
-            diff_out=diff_out,
+            diff_out=git_diff_only,
             repo_root=Path.cwd(),
             skip=skip_rule_lint,
             explicit_files=explicit_files or None,
