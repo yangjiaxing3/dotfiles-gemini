@@ -128,6 +128,49 @@ def _safe_link_or_copy_dir(src: Path, dst: Path) -> None:
                 shutil.copy2(item, target)
 
 
+CLOUD_USER_SKILLS = Path("/cursor/stores/user/skills")
+
+
+def _merge_extra_skills(primary_dir: Path, extra_dir: Path, dst: Path) -> int:
+    """當雲端容器存在全域使用者技能庫（如 /cursor/stores/user/skills）時，補掛 repo 尚未提供之技能且不覆寫同名項。"""
+    if not extra_dir.is_dir():
+        return 0
+    missing_items = [
+        item for item in sorted(extra_dir.iterdir())
+        if item.is_dir() and not (primary_dir / item.name).exists() and not (dst / item.name).exists()
+    ]
+    if not missing_items:
+        return 0
+    # 若 dst 目前是直接指向 primary_dir 的目錄符號連結，先轉為實體目錄並連結 primary_dir 各項，避免反向寫入 repo
+    if dst.is_symlink():
+        dst.unlink()
+        dst.mkdir(parents=True, exist_ok=True)
+        if primary_dir.is_dir():
+            for item in primary_dir.iterdir():
+                target = dst / item.name
+                if target.exists() or target.is_symlink():
+                    continue
+                try:
+                    os.symlink(item, target, target_is_directory=item.is_dir())
+                except OSError:
+                    if item.is_dir():
+                        shutil.copytree(item, target, dirs_exist_ok=True)
+                    elif item.is_file():
+                        shutil.copy2(item, target)
+    dst.mkdir(parents=True, exist_ok=True)
+    added = 0
+    for item in missing_items:
+        target = dst / item.name
+        if target.exists() or target.is_symlink():
+            continue
+        try:
+            os.symlink(item, target, target_is_directory=True)
+        except OSError:
+            shutil.copytree(item, target, dirs_exist_ok=True)
+        added += 1
+    return added
+
+
 def ensure_agents_md_ssot(repo_root: Path) -> bool:
     """確保專案根目錄 AGENTS.md 內嵌與 engineering-core.mdc 一致的受管 SSOT 區塊。"""
     ssot_block = load_canonical_agents_ssot_block()
@@ -186,6 +229,8 @@ def main() -> None:
         _safe_link_or_copy_dir(repo_skills, REPO_ROOT / ".cursor" / "skills")
         _safe_link_or_copy_dir(repo_skills, HOME / ".cursor" / "skills")
         _safe_link_or_copy_dir(repo_skills, HOME / ".gemini" / "config" / "skills")
+        _merge_extra_skills(repo_skills, CLOUD_USER_SKILLS, HOME / ".cursor" / "skills")
+        _merge_extra_skills(repo_skills, CLOUD_USER_SKILLS, HOME / ".gemini" / "config" / "skills")
 
     repo_rules = REPO_ROOT / ".cursor" / "rules"
     if repo_rules.is_dir():

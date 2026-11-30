@@ -78,6 +78,7 @@ US3C_REPO_NAMES = {
 
 SHARED_REPO_NAMES = {
     "yolomono",
+    "yangs-bizmarketing",
 }
 
 STOREASY_ONLY_SKILLS = {

@@ -10,6 +10,8 @@ families:
     exclude: [storeasy-mini-warehouse-viz, storeasy-channel-operations, storeasy-seo-looping, skp-to-cad-ministorage, storeasy-location-migration]
   storeasy:  # gets all except US3C-only skills
     exclude: [us3c-tradein-margin-pricing, us3c-kiosk-driver-ops, us3c-imcheck-device-qc, us3c-swarm, us3c-seo-loop, skillorchestrator, kiosk-image-optimizer, social-listening-brief, agent-reach, sop-lesson, seo-audit, autojev, autojev-completion-review, autojev-model-router, autojev-research-guard, autojev-task-router, autojev-tool-guard, jev-typesafe, jev, typesafe-ai]
+  shared:    # gets both US3C and Storeasy skills (multi-brand workspace)
+    exclude: []
 
 targets:
   # --- Storeasy family ---
@@ -35,3 +37,5 @@ targets:
   - {repo: yangjiaxing3/us3c-next, family: us3c, enabled: false, note: ".agents is a symlink to .agent on main; skipped"}
   - {repo: yangjiaxing3/usdwarrantynew, family: us3c, enabled: false, note: ".agents is a symlink to .agent on main; skipped"}
   - {repo: yangjiaxing3/price_crawler, family: us3c, enabled: false, note: ".agents is a symlink to .agent on main; skipped"}
+  # --- Shared multi-brand family ---
+  - {repo: yangjiaxing3/Yangs-BizMarketing, family: shared}
